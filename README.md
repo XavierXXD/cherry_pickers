@@ -1,35 +1,63 @@
 # Stock Swarm
 
-A modular multi-agent system for equity research and stock cherry-picking.
+A modular multi-agent system for equity research and stock cherry-picking, exposed via CLI and a stateless Streamable HTTP MCP server (`mcp` 2.x `MCPServer`).
 
 ## Folder Structure
 
 - `main.py`: CLI entry point (`python3 main.py <TICKER>`)
-- `config/settings.py`: Shared configuration (worker count, timeouts, output directory)
+- `mcp_server.py`: MCP server (`stock_swarm`) exposing `run_stock_swarm`, `get_market_data`, `get_peer_comparison`, `get_ir_filings`, `find_investment_opportunities`, plus `/healthz`
+- `Dockerfile`: Root container image used by Cloud Run and Cloud Build (runs non-root on `$PORT`, default `8080`)
+- `cloudbuild.yaml`: Cloud Build pipeline (test, build, push, deploy privately to Cloud Run)
+- `.github/workflows/ci.yml`: GitHub Actions workflow validating tests, Docker image boot + `/mcp`, and Terraform
+- `config/settings.py`: Shared configuration (`OUTPUT_DIR`, `DEFAULT_TIMEOUT_SECONDS`, `MAX_WORKERS`)
 - `agents/`:
   - `base.py`: `BaseAgent` interface and `AgentResult` schema
-  - `orchestrator.py`: Lead agent that dispatches sub-agents in parallel and synthesizes `output/<TICKER>/report.md`
-  - `market_data.py`: Past activity, recent news, and upcoming products/events
-  - `peer_comparison.py`: Positioning, dividend profile, and market share vs. peers
-  - `ir_presentation.py`: Latest corporate IR & investor presentation checkpoints
-- `utils/data_fetcher.py`: Live `yfinance` fetcher with offline fallback
-- `output/`: Generated per-ticker markdown & HTML reports
-- `tests/test_swarm.py`: Unit and integration tests
-- `mcp_server.py`: MCP server exposing `run_stock_swarm`, `get_market_data`, `get_peer_comparison`, and `get_ir_filings`
+  - `orchestrator.py`: Dispatches sub-agents in parallel, then `OpportunityFinderAgent`, and writes `output/<TICKER>/report.md` and `overview.html`
+  - `market_data.py`: Past activity, recent news (Yahoo Finance RSS), and upcoming event checkpoints
+  - `peer_comparison.py`: Positioning, dividend profile, and market share benchmarks vs. peers
+  - `ir_presentation.py`: Latest SEC EDGAR filings (`10-K`, `10-Q`, `8-K`) and IR themes
+  - `opportunity_finder.py`: Screens US and European candidates informed by `PeerComparisonAgent`
+- `utils/data_fetcher.py`: Free public web scrapers (Yahoo Finance chart/RSS, SEC EDGAR; no API keys required)
+- `infra/`: Terraform configuration for private Cloud Run (`main.tf`, `variables.tf`, `outputs.tf`)
+- `tests/test_swarm.py`: Mocked unit tests and stateless Streamable HTTP MCP protocol tests
 
-## MCP Server (Google AI Studio / MCP Clients)
+## Local Usage & Testing
 
-Install dependencies:
 ```bash
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
+pytest -v
+python3 main.py AAPL
 ```
 
-Run over **Streamable HTTP** (for remote/web clients like Google AI Studio):
+Run the MCP server locally:
 ```bash
-python3 mcp_server.py --transport streamable-http --port 8000
-```
+# Streamable HTTP (Cloud Run mode)
+python3 mcp_server.py --transport streamable-http --host 0.0.0.0 --port 8080
 
-Run over **stdio** (for local MCP clients):
-```bash
+# stdio (local MCP clients)
 python3 mcp_server.py
+```
+
+## Cloud Run & Google AI Studio Networking Note
+
+- **Private Cloud Run (`ingress = "INGRESS_TRAFFIC_INTERNAL_ONLY"`)** blocks *all* traffic from the public internet—including the **Google AI Studio website** (`aistudio.google.com`) and Google's managed Gemini API servers, which run outside your project VPC.
+- **How to keep it unexposed while using Gemini:**
+  1. **Internal / Proxy (default in `infra/main.tf`):** Keep `INGRESS_TRAFFIC_INTERNAL_ONLY` and no `allUsers` IAM binding. Call it from inside your GCP VPC (or locally via `gcloud run services proxy <service> --region=<region>`) from a client/script using the `google-genai` SDK with an IAM ID token.
+  2. **IAM-authenticated only (`INGRESS_TRAFFIC_ALL`, no `allUsers`):** Blocks anonymous internet traffic (`403`), but note that the AI Studio web UI does not automatically mint/rotate short-lived GCP OIDC ID tokens for `roles/run.invoker`.
+  3. **Gemini API Managed Agents / Interactions API (`mcp_server` tool):** Requires an HTTPS endpoint reachable from Google's sandbox (not `INGRESS_TRAFFIC_INTERNAL_ONLY`), with an app-layer credential/bearer header managed via Gemini credentials.
+- **Optional hardening env vars:**
+  - `ALLOWED_HOSTS`: Comma-separated Host header allowlist for DNS rebinding protection (e.g., `*.a.run.app,localhost:*`).
+  - `SCRAPER_USER_AGENT`: Custom `User-Agent` string (recommended for SEC EDGAR requests).
+  - `OUTPUT_DIR`: Directory for generated reports (defaults to `/tmp/stock_swarm_output` in Docker).
+
+## Deploy with Terraform
+
+```bash
+cd infra
+terraform init
+terraform plan \
+  -var="project_id=<YOUR_GCP_PROJECT_ID>" \
+  -var="image=europe-west1-docker.pkg.dev/<YOUR_GCP_PROJECT_ID>/cloud-run-source-deploy/xavierxxd-cherry_pickers/mcp-cherry-pickers:latest" \
+  -var="create_artifact_registry=false"
+terraform apply ...
 ```

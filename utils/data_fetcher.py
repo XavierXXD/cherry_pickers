@@ -2,9 +2,10 @@ import json
 import urllib.request
 import urllib.parse
 import xml.etree.ElementTree as ET
+import os
 from typing import Any, Dict, List
 
-USER_AGENT = "StockSwarmResearch/1.0 (contact@example.com)"
+USER_AGENT = os.environ.get("SCRAPER_USER_AGENT", "StockSwarmResearch/1.0 (contact@example.com)")
 
 
 def _get(url: str, timeout: int = 10) -> bytes:

@@ -2,6 +2,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Dict, List
 import html
+import re
 
 from config.settings import MAX_WORKERS, OUTPUT_DIR
 from .base import AgentResult, BaseAgent
@@ -9,6 +10,8 @@ from .market_data import MarketDataAgent
 from .peer_comparison import PeerComparisonAgent
 from .ir_presentation import IRPresentationAgent
 from .opportunity_finder import OpportunityFinderAgent
+
+_TICKER_RE = re.compile(r"^[A-Za-z0-9._-]{1,15}$")
 
 
 class OrchestratorAgent(BaseAgent):
@@ -23,6 +26,8 @@ class OrchestratorAgent(BaseAgent):
 
     def run(self, ticker: str) -> AgentResult:
         ticker = ticker.upper().strip()
+        if not _TICKER_RE.match(ticker) or ".." in ticker:
+            raise ValueError(f"Invalid ticker symbol: {ticker!r}")
         results: List[AgentResult] = []
 
         with ThreadPoolExecutor(max_workers=MAX_WORKERS) as executor:
@@ -44,7 +49,17 @@ class OrchestratorAgent(BaseAgent):
                     )
 
         peer_res = next((r for r in results if r.agent_name == "PeerComparisonAgent"), None)
-        results.append(OpportunityFinderAgent().run(ticker, peer_result=peer_res))
+        try:
+            results.append(OpportunityFinderAgent().run(ticker, peer_result=peer_res))
+        except Exception as exc:
+            results.append(
+                AgentResult(
+                    agent_name=OpportunityFinderAgent.name,
+                    ticker=ticker,
+                    status="error",
+                    summary=f"Failed with error: {exc}",
+                )
+            )
 
         report_path, html_path = self._write_report(ticker, results)
         return AgentResult(
@@ -55,13 +70,17 @@ class OrchestratorAgent(BaseAgent):
             data={
                 "report_path": str(report_path),
                 "html_path": str(html_path),
+                "report_markdown": report_path.read_text(encoding="utf-8"),
                 "subagent_results": [r.__dict__ for r in results],
             },
             sources=[r.agent_name for r in results],
         )
 
     def _write_report(self, ticker: str, results: List[AgentResult]) -> tuple[Path, Path]:
-        ticker_dir = OUTPUT_DIR / ticker
+        output_root = Path(OUTPUT_DIR)
+        ticker_dir = (output_root / ticker).resolve()
+        if output_root.resolve() not in ticker_dir.parents:
+            raise ValueError(f"Unsafe output path for ticker: {ticker!r}")
         ticker_dir.mkdir(parents=True, exist_ok=True)
         report_file = ticker_dir / "report.md"
         html_file = ticker_dir / "overview.html"
