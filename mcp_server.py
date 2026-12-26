@@ -7,6 +7,7 @@ from agents.orchestrator import OrchestratorAgent
 from agents.market_data import MarketDataAgent
 from agents.peer_comparison import PeerComparisonAgent
 from agents.ir_presentation import IRPresentationAgent
+from agents.opportunity_finder import OpportunityFinderAgent
 
 mcp = FastMCP("stock-swarm")
 
@@ -43,6 +44,13 @@ def get_peer_comparison(ticker: str) -> Dict[str, Any]:
 def get_ir_filings(ticker: str) -> Dict[str, Any]:
     """Fetch recent SEC EDGAR filings (10-K, 10-Q, 8-K) and IR themes for a ticker."""
     result = IRPresentationAgent().run(ticker)
+    return {"status": result.status, "ticker": result.ticker, "summary": result.summary, "data": result.data}
+
+
+@mcp.tool()
+def find_investment_opportunities(ticker: str) -> Dict[str, Any]:
+    """Identify US and European stock opportunities based on peer comparison."""
+    result = OpportunityFinderAgent().run(ticker)
     return {"status": result.status, "ticker": result.ticker, "summary": result.summary, "data": result.data}
 
 

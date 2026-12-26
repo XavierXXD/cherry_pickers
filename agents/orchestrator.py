@@ -8,6 +8,7 @@ from .base import AgentResult, BaseAgent
 from .market_data import MarketDataAgent
 from .peer_comparison import PeerComparisonAgent
 from .ir_presentation import IRPresentationAgent
+from .opportunity_finder import OpportunityFinderAgent
 
 
 class OrchestratorAgent(BaseAgent):
@@ -41,6 +42,9 @@ class OrchestratorAgent(BaseAgent):
                             summary=f"Failed with error: {exc}",
                         )
                     )
+
+        peer_res = next((r for r in results if r.agent_name == "PeerComparisonAgent"), None)
+        results.append(OpportunityFinderAgent().run(ticker, peer_result=peer_res))
 
         report_path, html_path = self._write_report(ticker, results)
         return AgentResult(
