@@ -1,5 +1,5 @@
 from .base import AgentResult, BaseAgent
-from utils.data_fetcher import fetch_yfinance_info
+from utils.data_fetcher import fetch_news_rss, fetch_yahoo_chart
 
 
 class MarketDataAgent(BaseAgent):
@@ -7,35 +7,28 @@ class MarketDataAgent(BaseAgent):
 
     def run(self, ticker: str) -> AgentResult:
         ticker = ticker.upper().strip()
-        raw = fetch_yfinance_info(ticker)
-        info = raw.get("info", {})
-        news = raw.get("news", [])
-
-        price = info.get("currentPrice")
-        high_52 = info.get("fiftyTwoWeekHigh")
-        low_52 = info.get("fiftyTwoWeekLow")
-
-        headlines = [
-            item.get("title", "Untitled") for item in news[:5] if isinstance(item, dict)
-        ]
+        chart = fetch_yahoo_chart(ticker)
+        news = fetch_news_rss(ticker, limit=5)
 
         data = {
-            "live_data": raw.get("live", False),
+            "live_data": chart.get("live", False),
             "past_activity": {
-                "current_price": price,
-                "52_week_high": high_52,
-                "52_week_low": low_52,
+                "current_price": chart.get("current_price"),
+                "previous_close": chart.get("previous_close"),
+                "52_week_high": chart.get("52_week_high"),
+                "52_week_low": chart.get("52_week_low"),
+                "currency": chart.get("currency"),
+                "exchange": chart.get("exchange"),
             },
-            "recent_news": headlines or ["No live headlines fetched; check financial news feed."],
+            "recent_news": news,
             "upcoming_events": [
-                "Next quarterly earnings release",
+                "Next quarterly earnings release (check IR / Yahoo Finance calendar)",
                 "Upcoming product/roadmap announcements",
             ],
         }
 
         summary = (
-            f"Collected market activity, {len(data['recent_news'])} news items, "
-            f"and upcoming event placeholders for {ticker}."
+            f"Scraped market activity (live={chart.get('live')}) and {len(news)} news items for {ticker}."
         )
         return AgentResult(
             agent_name=self.name,
@@ -43,5 +36,5 @@ class MarketDataAgent(BaseAgent):
             status="success",
             summary=summary,
             data=data,
-            sources=["yfinance" if raw.get("live") else "fallback-template"],
+            sources=[chart.get("source", ""), "Yahoo Finance RSS"],
         )

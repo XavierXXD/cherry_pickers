@@ -1,5 +1,5 @@
 from .base import AgentResult, BaseAgent
-from utils.data_fetcher import fetch_yfinance_info
+from utils.data_fetcher import fetch_yahoo_chart
 
 
 class PeerComparisonAgent(BaseAgent):
@@ -7,34 +7,27 @@ class PeerComparisonAgent(BaseAgent):
 
     def run(self, ticker: str) -> AgentResult:
         ticker = ticker.upper().strip()
-        raw = fetch_yfinance_info(ticker)
-        info = raw.get("info", {})
-
-        dividend_yield = info.get("dividendYield")
-        market_cap = info.get("marketCap")
-        sector = info.get("sector", "Unknown")
+        chart = fetch_yahoo_chart(ticker)
 
         data = {
-            "sector": sector,
-            "positioning": f"{ticker} competitive positioning within {sector}",
-            "dividend": {
-                "dividend_yield": dividend_yield,
-                "payout_ratio": info.get("payoutRatio"),
+            "live_data": chart.get("live", False),
+            "exchange": chart.get("exchange"),
+            "current_price": chart.get("current_price"),
+            "52_week_range": {
+                "low": chart.get("52_week_low"),
+                "high": chart.get("52_week_high"),
             },
-            "market_share": {
-                "market_cap": market_cap,
-                "peer_benchmarks": "Compare against top 3-5 sector peers by revenue & margin",
-            },
+            "positioning": f"Compare {ticker} against top sector peers on valuation, margin, and growth",
+            "dividend": "Check trailing dividend yield & payout ratio on Yahoo Finance",
+            "market_share": "Compare revenue & market cap share vs. primary competitors",
         }
 
-        summary = (
-            f"Evaluated peer positioning, dividend profile, and market share metrics for {ticker}."
-        )
+        summary = f"Scraped baseline market metrics (live={chart.get('live')}) for peer comparison of {ticker}."
         return AgentResult(
             agent_name=self.name,
             ticker=ticker,
             status="success",
             summary=summary,
             data=data,
-            sources=["yfinance" if raw.get("live") else "fallback-template"],
+            sources=[chart.get("source", "")],
         )

@@ -1,4 +1,5 @@
 from .base import AgentResult, BaseAgent
+from utils.data_fetcher import fetch_sec_filings
 
 
 class IRPresentationAgent(BaseAgent):
@@ -6,10 +7,13 @@ class IRPresentationAgent(BaseAgent):
 
     def run(self, ticker: str) -> AgentResult:
         ticker = ticker.upper().strip()
+        sec = fetch_sec_filings(ticker, limit=5)
 
         data = {
-            "latest_ir_deck": f"https://www.sec.gov/edgar/searchedgar/companysearch (search {ticker})",
-            "investor_relations_portal": f"Company IR site for {ticker} (latest earnings presentation & 10-Q/10-K)",
+            "live_data": sec.get("live", False),
+            "company_name": sec.get("company_name"),
+            "cik": sec.get("cik"),
+            "recent_sec_filings": sec.get("recent_filings", []),
             "key_themes": [
                 "Management revenue & margin guidance",
                 "Capital allocation (buybacks, dividends, R&D)",
@@ -17,12 +21,15 @@ class IRPresentationAgent(BaseAgent):
             ],
         }
 
-        summary = f"Located IR presentation & filing checkpoints for {ticker}."
+        summary = (
+            f"Scraped SEC EDGAR filings (live={sec.get('live')}, "
+            f"count={len(data['recent_sec_filings'])}) for {ticker}."
+        )
         return AgentResult(
             agent_name=self.name,
             ticker=ticker,
             status="success",
             summary=summary,
             data=data,
-            sources=["SEC EDGAR", "Corporate IR Portal"],
+            sources=[sec.get("source", "https://www.sec.gov")],
         )
