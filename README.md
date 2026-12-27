@@ -9,7 +9,7 @@ A modular multi-agent system for equity research and stock cherry-picking, expos
 - `Dockerfile`: Root container image used by Cloud Run and Cloud Build (runs non-root on `$PORT`, default `8080`)
 - `cloudbuild.yaml`: Cloud Build pipeline (test, build, push, deploy privately to Cloud Run)
 - `.github/workflows/ci.yml`: GitHub Actions workflow validating tests, Docker image boot + `/mcp`, and Terraform
-- `config/settings.py`: Shared configuration (`OUTPUT_DIR`, `DEFAULT_TIMEOUT_SECONDS`, `MAX_WORKERS`)
+- `config/settings.py`: Shared configuration (`OUTPUT_DIR`, `HTTP_TIMEOUT_SECONDS`, `CHART_CACHE_TTL`, `SCRAPER_USER_AGENT`, `MAX_WORKERS`, `MAX_CANDIDATE_WORKERS`)
 - `agents/`:
   - `base.py`: `BaseAgent` interface and `AgentResult` schema
   - `orchestrator.py`: Dispatches sub-agents in parallel, then `OpportunityFinderAgent`, and writes `output/<TICKER>/report.md` and `overview.html`
@@ -38,6 +38,16 @@ python3 mcp_server.py --transport streamable-http --host 0.0.0.0 --port 8080
 python3 mcp_server.py
 ```
 
+## Response Contract
+
+`run_stock_swarm` returns a JSON envelope with an explicit status, so a caller never has to guess whether a report is real:
+
+- `status: "success"` — core market data retrieved; the report contains prices and filings.
+- `status: "degraded"` — the report is usable but at least one non-core source (e.g. SEC filings) is unavailable. `errors` names the agents that failed; the report opens with a **Status: DEGRADED** banner in both the markdown and HTML output.
+- `status: "error"` — market data (price / 52-week range) could not be retrieved. `report_markdown` is `null` and no report is written: the swarm fails instead of returning an N/A-filled document that looks like a verdict.
+
+A degraded run still writes a report; an error run does not. Both are distinguishable from the envelope without parsing the body.
+
 ## Cloud Run & Google AI Studio Networking Note
 
 - **Private Cloud Run (`ingress = "INGRESS_TRAFFIC_INTERNAL_ONLY"`)** blocks *all* traffic from the public internet—including the **Google AI Studio website** (`aistudio.google.com`) and Google's managed Gemini API servers, which run outside your project VPC.
@@ -46,8 +56,12 @@ python3 mcp_server.py
   2. **IAM-authenticated only (`INGRESS_TRAFFIC_ALL`, no `allUsers`):** Blocks anonymous internet traffic (`403`), but note that the AI Studio web UI does not automatically mint/rotate short-lived GCP OIDC ID tokens for `roles/run.invoker`.
   3. **Gemini API Managed Agents / Interactions API (`mcp_server` tool):** Requires an HTTPS endpoint reachable from Google's sandbox (not `INGRESS_TRAFFIC_INTERNAL_ONLY`), with an app-layer credential/bearer header managed via Gemini credentials.
 - **Optional hardening env vars:**
-  - `ALLOWED_HOSTS`: Comma-separated Host header allowlist for DNS rebinding protection (e.g., `*.a.run.app,localhost:*`).
-  - `SCRAPER_USER_AGENT`: Custom `User-Agent` string (recommended for SEC EDGAR requests).
+  - `ALLOWED_HOSTS`: Comma-separated Host header allowlist for DNS rebinding protection (e.g. `*.a.run.app,localhost:*`).
+  - `MCP_BEARER_TOKEN`: If set, every `/mcp` request must send `Authorization: Bearer <token>`; otherwise the server logs a warning and `/mcp` is unauthenticated. Set this when the service is reachable outside your VPC (Gemini Managed Agents, AI Studio). Supply it from Secret Manager, not the repo.
+  - `HTTP_TIMEOUT_SECONDS`: Per-request upstream timeout (default `10`).
+  - `CHART_CACHE_TTL`: Seconds chart data is reused to dedupe concurrent callers (default `60`, `0` disables).
+  - `MAX_CANDIDATE_WORKERS`: Bounded parallelism in the opportunity screen (default `3`).
+  - `SEC_USER_AGENT`: Contact-bearing User-Agent for SEC EDGAR; the fallback identifies the repo instead of using a placeholder address.
   - `OUTPUT_DIR`: Directory for generated reports (defaults to `/tmp/stock_swarm_output` in Docker).
 
 ## Deploy with Terraform

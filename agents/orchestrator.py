@@ -61,13 +61,57 @@ class OrchestratorAgent(BaseAgent):
                 )
             )
 
-        report_path, html_path = self._write_report(ticker, results)
+        market_res = next((r for r in results if r.agent_name == "MarketDataAgent"), None)
+        market_data = market_res.data if market_res and market_res.status == "success" else {}
+        past_activity = market_data.get("past_activity") or {}
+        # A report with no price is not a report: callers must be able to tell
+        # "done" apart from "failed silently" without reading the body.
+        core_ok = bool(
+            market_res
+            and market_res.status == "success"
+            and market_data.get("live_data")
+            and past_activity.get("current_price") is not None
+        )
+        errors = sorted({r.agent_name for r in results if r.status != "success"})
+        if core_ok and not errors:
+            status = "success"
+        elif core_ok:
+            status = "degraded"
+        else:
+            status = "error"
+
+        if status == "error":
+            # No price means nothing to report: do not write an N/A document.
+            return AgentResult(
+                agent_name=self.name,
+                ticker=ticker,
+                status="error",
+                summary=f"No market data for {ticker}; no report written (failed: {', '.join(errors) or 'core data'}).",
+                data={
+                    "status": "error",
+                    "degraded": False,
+                    "errors": errors,
+                    "report_markdown": None,
+                    "report_path": None,
+                    "html_path": None,
+                    "subagent_results": [r.__dict__ for r in results],
+                },
+                sources=[r.agent_name for r in results],
+            )
+
+        report_path, html_path = self._write_report(ticker, results, status)
+        summary = f"Synthesized {len(results)} sub-agent reports for {ticker} -> {report_path} & {html_path}"
+        if status != "success":
+            summary = f"[{status}] {summary} (failed: {', '.join(errors) or 'no market data'})"
         return AgentResult(
             agent_name=self.name,
             ticker=ticker,
-            status="success",
-            summary=f"Synthesized {len(results)} sub-agent reports for {ticker} -> {report_path} & {html_path}",
+            status=status,
+            summary=summary,
             data={
+                "status": status,
+                "degraded": status != "success",
+                "errors": errors,
                 "report_path": str(report_path),
                 "html_path": str(html_path),
                 "report_markdown": report_path.read_text(encoding="utf-8"),
@@ -76,7 +120,9 @@ class OrchestratorAgent(BaseAgent):
             sources=[r.agent_name for r in results],
         )
 
-    def _write_report(self, ticker: str, results: List[AgentResult]) -> tuple[Path, Path]:
+    def _write_report(
+        self, ticker: str, results: List[AgentResult], status: str = "success"
+    ) -> tuple[Path, Path]:
         output_root = Path(OUTPUT_DIR)
         ticker_dir = (output_root / ticker).resolve()
         if output_root.resolve() not in ticker_dir.parents:
@@ -106,8 +152,22 @@ class OrchestratorAgent(BaseAgent):
         filings = i_data.get("recent_sec_filings", [])
 
         # 1. Formatted Markdown Overview
+        status_banner_md = (
+            f"\n> **Status: {status.upper()}** — some sources are unavailable; "
+            "see the API payload `errors` for details.\n"
+            if status != "success"
+            else ""
+        )
+        status_banner_html = (
+            '<div class="status-banner"><strong>Status: '
+            f"{status.upper()}</strong> — some sources are unavailable; "
+            "see the API payload for details.</div>"
+            if status != "success"
+            else ""
+        )
         md_lines = [
             f"# {company} ({ticker}) — Overview",
+            status_banner_md,
             f"**Exchange:** {exchange} | **Currency:** {currency}\n",
             "## Key Metrics",
             "| Metric | Value |",
@@ -164,6 +224,7 @@ class OrchestratorAgent(BaseAgent):
     body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f5f7fa; color: #1a202c; margin: 0; padding: 24px; }}
     .container {{ max-width: 960px; margin: 0 auto; }}
     .header {{ background: #fff; padding: 24px; border-radius: 12px; box-shadow: 0 1px 4px rgba(0,0,0,0.08); margin-bottom: 20px; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; }}
+    .status-banner {{ background: #fef3c7; color: #7c2d12; border: 1px solid #fcd34d; padding: 10px 14px; border-radius: 8px; margin-bottom: 16px; font-size: 14px; }}
     .header h1 {{ margin: 0; font-size: 26px; }}
     .sub {{ color: #64748b; font-size: 14px; margin-top: 4px; }}
     .price {{ font-size: 28px; font-weight: 700; color: #0f172a; }}
@@ -186,6 +247,7 @@ class OrchestratorAgent(BaseAgent):
 </head>
 <body>
   <div class="container">
+    {status_banner_html}
     <div class="header">
       <div>
         <h1>{html.escape(str(company))} ({html.escape(ticker)})</h1>
