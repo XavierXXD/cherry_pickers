@@ -38,6 +38,20 @@ python3 mcp_server.py --transport streamable-http --host 0.0.0.0 --port 8080
 python3 mcp_server.py
 ```
 
+## Agents
+
+No LLM calls: every agent is a deterministic scraper. `OrchestratorAgent` validates the ticker, runs the three research agents in parallel (bounded by `MAX_WORKERS`), then runs `OpportunityFinderAgent` with the peer result, aggregates the outcomes, writes `output/<TICKER>/report.md` and `overview.html`, and returns `success`, `degraded`, or `error`.
+
+| Agent | What it does | Result |
+| --- | --- | --- |
+| `OrchestratorAgent` | Coordinates the run: dispatches `MarketDataAgent`, `PeerComparisonAgent`, and `IRPresentationAgent` in parallel, then `OpportunityFinderAgent`; decides the run status and writes the report. | `success` / `degraded` / `error` |
+| `MarketDataAgent` | Core data: live quote (price, previous close, 52-week high/low, currency, exchange) plus up to 5 Yahoo RSS news items. | `error` when there is no live price, which makes the whole run `error` with no report; otherwise `success` |
+| `PeerComparisonAgent` | Baseline quote data plus positioning, dividend, and market-share guidance used to frame the watchlist screen. It does not fetch valuation or dividend figures — those are prompts for the analyst. | `success` |
+| `IRPresentationAgent` | Resolves the company/CIK on SEC EDGAR and lists up to 5 recent 10-K/10-Q/8-K filings; supplies the company name and filing table. | `success` |
+| `OpportunityFinderAgent` | Screens the six-name US/EU watchlist (MSFT, NVDA, GOOGL, ASML.AS, SAP.DE, MC.PA) excluding the target, with a bounded thread pool, and classifies each candidate by 52-week range position: ≤35% "Potential Value / Pullback", ≥80% "Momentum / Near 52W High", otherwise "Neutral". | `success` |
+
+**Reliability note:** the orchestrator marks a run `degraded` when a non-core agent raises or when market data is missing. Agents that swallow upstream errors internally (news RSS, SEC lookups, peer quotes) can still return `success` with an empty section — check those sections rather than relying on status alone.
+
 ## Response Contract
 
 `run_stock_swarm` returns a JSON envelope with an explicit status, so a caller never has to guess whether a report is real:
