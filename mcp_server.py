@@ -1,11 +1,15 @@
 import argparse
 import os
 import re
+import secrets
+import sys
 from typing import Any, Dict
 
+import uvicorn
 from mcp.server.mcpserver import MCPServer
 from mcp.server.transport_security import TransportSecuritySettings
 from starlette.requests import Request
+from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.responses import JSONResponse, Response
 
 from agents.ir_presentation import IRPresentationAgent
@@ -38,8 +42,25 @@ def run_stock_swarm(ticker: str) -> Dict[str, Any]:
     """Run the full stock-picking swarm (market data, peer comparison, IR filings, opportunities) for a ticker."""
     cleaned = _validate_ticker(ticker)
     result = OrchestratorAgent().run(cleaned)
+    if result.status == "error":
+        # The MCP layer rewrites tool exceptions into a generic error, so return
+        # a structured envelope: the caller can branch on status/errors without
+        # parsing prose, and no N/A-filled report is sent.
+        return {
+            "status": "error",
+            "degraded": False,
+            "errors": result.data.get("errors") or ["MarketDataAgent"],
+            "ticker": cleaned,
+            "summary": f"Market data unavailable for {cleaned}; no report returned.",
+            "report_markdown": None,
+            "report_path": None,
+            "html_path": None,
+            "subagent_results": result.data.get("subagent_results", []),
+        }
     return {
         "status": result.status,
+        "degraded": bool(result.data.get("degraded")),
+        "errors": result.data.get("errors", []),
         "ticker": result.ticker,
         "summary": result.summary,
         "report_path": result.data.get("report_path"),
@@ -99,6 +120,33 @@ def _build_transport_security() -> TransportSecuritySettings:
     return TransportSecuritySettings(enable_dns_rebinding_protection=False)
 
 
+def _bearer_auth_middleware(token: str):
+    """Starlette middleware requiring a bearer token on /mcp.
+
+    Required when the endpoint is reachable outside the Cloud Run VPC (e.g.
+    Gemini Managed Agents): Cloud Run IAM cannot authenticate Google's managed
+    servers, so the token has to be checked in the app.
+    """
+
+    class _BearerAuth(BaseHTTPMiddleware):
+        async def dispatch(self, request: Request, call_next):
+            if request.url.path.rstrip("/") == "/mcp":
+                header = request.headers.get("authorization", "")
+                provided = header[7:].strip() if header.startswith("Bearer ") else ""
+                if not provided or not secrets.compare_digest(provided.encode(), token.encode()):
+                    return JSONResponse(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": None,
+                            "error": {"code": -32001, "message": "unauthorized"},
+                        },
+                        status_code=401,
+                    )
+            return await call_next(request)
+
+    return _BearerAuth
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Run Stock Swarm MCP Server")
     parser.add_argument(
@@ -117,13 +165,21 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     if args.transport == "streamable-http":
-        mcp.run(
-            transport="streamable-http",
-            host=args.host,
-            port=args.port,
+        token = os.environ.get("MCP_BEARER_TOKEN", "").strip()
+        app = mcp.streamable_http_app(
             stateless_http=True,
             json_response=True,
             transport_security=_build_transport_security(),
+            host=args.host,
         )
+        if token:
+            app.add_middleware(_bearer_auth_middleware(token))
+        else:
+            print(
+                "WARNING: MCP_BEARER_TOKEN is not set; /mcp is unauthenticated. "
+                "Set it whenever this endpoint is reachable outside your VPC.",
+                file=sys.stderr,
+            )
+        uvicorn.run(app, host=args.host, port=args.port, log_level="info")
     else:
         mcp.run(transport="stdio")

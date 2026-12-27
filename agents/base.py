@@ -7,7 +7,7 @@ from abc import ABC, abstractmethod
 class AgentResult:
     agent_name: str
     ticker: str
-    status: str  # "success" | "error"
+    status: str  # "success" | "degraded" | "error"
     summary: str
     data: Dict[str, Any] = field(default_factory=dict)
     sources: List[str] = field(default_factory=list)

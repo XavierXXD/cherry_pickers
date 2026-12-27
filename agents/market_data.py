@@ -27,13 +27,16 @@ class MarketDataAgent(BaseAgent):
             ],
         }
 
+        live = bool(chart.get("live"))
         summary = (
-            f"Scraped market activity (live={chart.get('live')}) and {len(news)} news items for {ticker}."
+            f"Scraped market activity (live={live}) and {len(news)} news items for {ticker}."
         )
+        # No price is not market data: surface it as a failure so the swarm
+        # reports "error" instead of a report full of N/A.
         return AgentResult(
             agent_name=self.name,
             ticker=ticker,
-            status="success",
+            status="success" if live else "error",
             summary=summary,
             data=data,
             sources=[chart.get("source", ""), "Yahoo Finance RSS"],
